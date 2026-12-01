@@ -9,6 +9,7 @@ import sys
 import time
 
 from talon import Context, Module, actions, canvas, cron, ctrl, noise, screen, settings, skia, ui
+from talon.scripting import rctx
 
 mod = Module()
 mod.tag('samwho_anchor_open', desc='Anchored zoom lens is visible')
@@ -25,6 +26,12 @@ Rect = skia.Rect
 _cg=ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
 for _fn in (_cg.CGDisplayHideCursor,_cg.CGDisplayShowCursor):
     _fn.argtypes=[ctypes.c_uint32]; _fn.restype=ctypes.c_int32
+class _CGPoint(ctypes.Structure):
+    _fields_=[('x',ctypes.c_double),('y',ctypes.c_double)]
+
+
+_cg.CGWarpMouseCursorPosition.argtypes=[_CGPoint]
+_cg.CGWarpMouseCursorPosition.restype=ctypes.c_int32
 # Only one capture may be in flight, even if a lens is closed and reopened.
 capture_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='anchored-zoom-capture')
 
@@ -97,7 +104,7 @@ class LiveFrames:
             while not self.stop_event.is_set() and (start:=time.perf_counter())<deadline:
                 img=screen.capture_rect(box,True)
                 if self.stop_event.is_set():return
-                self.latest.append((time.perf_counter(),img))
+                self.latest.append((start,img))  # When capture began, not when it finished.
                 self.stop_event.wait(max(0,start+period-time.perf_counter()))
         except Exception as exc:
             self.error=repr(exc)
@@ -121,24 +128,32 @@ class Lens:
         self.image_at=time.perf_counter()
         rx,ry=self.img.width/box.width,self.img.height/box.height
         self.crop=Rect((r.x-x)*rx,(r.y-y)*ry,r.width*rx,r.height*ry)
-        self.point=anchor; self.drawn=False; self.opened=time.perf_counter()
+        self.point=anchor; self.opened=time.perf_counter()
         self.updated=self.opened; self.rendered=(None,0.0); self.last_hover=None
-        self.cursor_release=None
+        self.last_hover_at=self.focus_changed_at=0.0
+        self.cursor_release=None; self.hover_window=self.focus
         self.overlay=canvas.Canvas.from_screen(s)
         try:
             self.overlay.blocks_mouse=False
             self.overlay.allows_capture=False
             self.overlay.register('draw',self.draw)
+            # Own one hide for the whole lens, not one per valid gaze sample.
+            if _cg.CGDisplayHideCursor(0)!=0:raise RuntimeError('Could not hide the zoom cursor')
+            self.cursor_release=weakref.finalize(self,_cg.CGDisplayShowCursor,0)
             self.overlay.freeze()
             if self.live:self.stream=LiveFrames(self.box,s.refresh_rate)
         except Exception:
-            self.overlay.close(); raise
+            self.release_cursor(); self.overlay.close(); raise
 
     def update_image(self):
-        if self.stream is None:return
-        if self.stream.error:raise RuntimeError(self.stream.error)
-        try: stamp,img=self.stream.latest.pop()
-        except IndexError:return
+        if self.stream is None:
+            if self.image_at >= self.focus_changed_at:return
+            stamp=time.perf_counter(); img=screen.capture_rect(self.box,retina=True)
+        else:
+            if self.stream.error:raise RuntimeError(self.stream.error)
+            try: stamp,img=self.stream.latest.pop()
+            except IndexError:return
+            if stamp < self.focus_changed_at:return
         if (img.width,img.height)!=(self.img.width,self.img.height):
             raise RuntimeError('display scale changed')
         self.img=img; self.image_at=stamp; self.frame_count+=1
@@ -148,40 +163,61 @@ class Lens:
         c.draw_image_rect(self.img,self.crop,self.dst)
         c.paint.style=c.paint.Style.STROKE; c.paint.stroke_width=2; c.paint.color='5bd9ffff'
         c.draw_rect(self.dst.copy().inset(1))
+        if view is not self:return  # Ignore a draw queued before close/reload.
+        now=time.perf_counter()
         p=self.point
-        if inside(self.dst,p):
+        aiming=inside(self.dst,p) and now-self.updated <= .14 and not ctrl.mouse_buttons_down()
+        fresh=self.image_at >= self.focus_changed_at and (not self.live or now-self.image_at < .5)
+        target=self.hover(self.target(p) if aiming and fresh else None)
+        if target is not None:
+            # Keep the smoothed gaze position in lens space. Only the OS hover
+            # target needs rounding; mapping it back would quantize the ring.
             c.paint.stroke_width=4; c.paint.color='171717ff'; c.draw_circle(*p,8)
             c.paint.stroke_width=2; c.paint.color='ffffffff'; c.draw_circle(*p,8)
-        self.rendered=(p if inside(self.dst,p) else None,time.perf_counter())
-        self.drawn=True
+        self.rendered=(target,now)
 
     def displayed_target(self,aim):
         # Hover and click share the exact transform and freshness rules. The
         # overlay is click-through; move to the original pixel, not the ring.
-        p,stamp=self.rendered; now=time.perf_counter()
+        target,stamp=self.rendered; now=time.perf_counter()
         if not inside(self.dst,aim) or not 0 <= now-stamp <= .14:return None
         if self.live and now-self.image_at >= .5:return None
-        return self.target(p)
+        return target
 
     def release_cursor(self):
         if self.cursor_release is not None:
             self.cursor_release(); self.cursor_release=None
 
-    def hover(self,aim):
-        p=self.displayed_target(aim)
-        if p is None or ctrl.mouse_buttons_down():
-            self.release_cursor(); self.last_hover=None;return
-        if self.cursor_release is None and _cg.CGDisplayHideCursor(0)==0:
-            self.cursor_release=weakref.finalize(self,_cg.CGDisplayShowCursor,0)
-        if p!=self.last_hover:
-            ctrl.mouse_move(*p)
-            self.last_hover=p
+    def hover(self,p):
+        if p is None:
+            self.last_hover=None;return
+        if p!=self.last_hover or tuple(ctrl.mouse_pos())!=p:
+            try:w=ui.window_at(*p)
+            except ui.UIErr:w=None
+            app=w.app if w else None
+            window=(app.pid,w.id) if app else None
+            # A global mouse-moved event wakes the macOS arrow, even with a
+            # Quartz hide held. Use one on window entry for focus-follows-mouse;
+            # within a window, warp silently and send hover only to its app.
+            if window and window==self.hover_window and _cg.CGWarpMouseCursorPosition(_CGPoint(*p))==0:
+                ctrl.mouse_move(*p,app=app)
+            else:ctrl.mouse_move(*p)
+            self.hover_window=window
+            self.last_hover=p; self.last_hover_at=time.perf_counter()
+        if _cg.CGCursorIsVisible():
+            # WindowServer may have invalidated our hide after the global
+            # entry. Reset it only if the arrow is actually visible.
+            self.release_cursor()
+            if _cg.CGDisplayHideCursor(0)==0:
+                self.cursor_release=weakref.finalize(self,_cg.CGDisplayShowCursor,0)
+        return p
 
     def target(self,p):
-        if not self.drawn or not inside(self.dst,p):return None
-        x,y=inverse(self.anchor,p,self.scale)
-        return (min(round(x),math.ceil(self.bounds.x+self.bounds.width)-1),
-                min(round(y),math.ceil(self.bounds.y+self.bounds.height)-1))
+        if not inside(self.dst,p):return None
+        r=self.src
+        x=r.x+(p[0]-self.dst.x)/self.scale; y=r.y+(p[1]-self.dst.y)/self.scale
+        return (max(math.ceil(r.x),min(round(x),math.ceil(r.x+r.width)-1)),
+                max(math.ceil(r.y),min(round(y),math.ceil(r.y+r.height)-1)))
 
 
 def close_lens():
@@ -202,8 +238,24 @@ def allowed():
 
 def same_context(v):
     ss=ui.screens()
-    return (len(ss)==1 and ss[0].name==v.display and ss[0].rect==v.bounds
-            and v.focus is not None and focus()==v.focus and time.perf_counter()-v.opened<12)
+    now=time.perf_counter()
+    if len(ss)!=1 or ss[0].name!=v.display or ss[0].rect!=v.bounds or now-v.opened>=12:
+        return False
+    current=focus()
+    if current is None or v.focus is None:return False
+    if current==v.focus:return True
+
+    # AeroSpace may focus the window that hover() just moved the cursor into.
+    # Hit-test only on a focus change, not on every gaze frame.
+    p=v.last_hover
+    if p is None or now-v.last_hover_at>.5 or tuple(ctrl.mouse_pos())!=p:return False
+    try:
+        w=ui.window_at(*p)
+        if not w or (w.app.pid,w.id)!=current:return False
+    except ui.UIErr:
+        return False
+    v.focus=current; v.focus_changed_at=now; v.rendered=(None,0.0)
+    return True
 
 
 def refresh():
@@ -220,7 +272,6 @@ def refresh():
     v.point=smooth_aim(v.point,aim if inside(v.dst,aim) else None,now-v.updated)
     if v.point is None:v.rendered=(None,0.0)
     v.updated=now;v.overlay.freeze()
-    if view is v:v.hover(aim)
 
 
 def show(s,p):
@@ -307,5 +358,11 @@ class Actions:
         close_lens()
 
 
+# Reload can remove the refresh timer without a normal lens close.
+def release_lens_cursor():
+    if view is not None:view.release_cursor()
+
+
+rctx.register(free_eval='release()', release=release_lens_cursor)
 noise.register('pop',pop)
 ui.register('screen_change',lambda *_:close_lens())

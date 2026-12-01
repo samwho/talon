@@ -1,5 +1,7 @@
 # Anchored pop zoom
 
-A single-display macOS Talon lens. Say **use anchored zoom** to select it for the current session. With zoom mouse enabled, pop once to open the lens and again to click. The lens stays on screen, but the original gaze point stays under your eyes, even at a corner. The ring tracks the underlying hover and click target; the system arrow is hidden while aiming. Press **Escape** or say **cancel lens** to dismiss without clicking. Say **use standard zoom** to switch back.
+A single-display macOS Talon lens. Say **use anchored zoom** to select it for the current session. With zoom mouse enabled, pop once to open the lens and again to click. The lens stays on screen, but the original gaze point stays under your eyes, even at a corner. The lens places the white ring over the magnified point the mouse is hovering. The second pop clicks that same point. The system arrow stays hidden until the lens closes, even during a blink or focus change. Press **Escape** or say **cancel lens** to dismiss without clicking. Say **use standard zoom** to switch back.
+
+If focus follows the lens’s hover into another window, the lens stays open and waits for a fresh image before allowing a click. Switching focus elsewhere still cancels it.
 
 Uses Talon's `tracking.zoom_width`, `tracking.zoom_height`, `tracking.zoom_scale`, and `tracking.zoom_live` settings. Selecting the lens sets the zoom gaze averaging window to 10 samples. Uses private tracker history from Talon 0.4, so recheck after Talon updates.
