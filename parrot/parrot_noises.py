@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 
-from talon import Context, Module, actions, scope, settings
+from talon import Context, Module, actions, cron, scope, settings
 from talon.experimental.parrot import ParrotDelegate, ParrotSystem
 from talon.scripting import rctx
 
@@ -30,6 +30,7 @@ class SnapFilteredSystem(ParrotSystem):
     retired = False
 
     def retire(self):
+        _stop_scroll()
         # Unloading the grammar doesn't close Parrot's native audio stream.
         with self.lock:
             self.retired = True
@@ -71,7 +72,9 @@ class Sounds(ParrotDelegate):
         self.last_frame = now
         winner = max(frame.classes, key=frame.classes.get)
         prob = frame.classes[winner]
-        hold = winner if winner in ("shh", "hiss") and prob >= 0.90 else None
+        # A softer shh can sustain an existing hold, but cannot start one.
+        threshold = 0.75 if winner == self.held == "shh" else 0.90
+        hold = winner if winner in ("shh", "hiss") and prob >= threshold else None
         if hold != self.pending:
             self.pending, self.since = hold, now
         if hold and now - self.since >= 0.135:
@@ -89,10 +92,30 @@ class Sounds(ParrotDelegate):
         return active
 
 
-# Scroll only on recognition pulses. No background job can keep scrolling
-# after a release, mic disconnect, sleep, or context switch.
+# Recognition pulses renew the hold; only the fixed-rate timer moves the page.
+_SCROLL_TIMEOUT = 0.25  # Stop even if a disconnected mic never sends :stop.
 _state = None
+_scroll_job = None
 _last_pulse = 0.0
+
+
+def _stop_scroll():
+    global _state, _scroll_job
+    _state = None
+    if _scroll_job is not None:
+        cron.cancel(_scroll_job)
+        _scroll_job = None
+
+
+def _scroll_allowed():
+    return _can_act() and settings.get("user.mouse_enable_hiss_scroll")
+
+
+def _scroll_tick():
+    if _state is None or time.monotonic() - _last_pulse >= _SCROLL_TIMEOUT or not _scroll_allowed():
+        _stop_scroll()
+        return
+    _state.scroll_continuous_helper()
 
 
 def _can_act():
@@ -113,38 +136,35 @@ class Actions:
             actions.core.repeat_command(1)
 
     def samwho_parrot_scroll(direction: str):
-        """Advance held-noise scrolling by the time since the previous pulse."""
-        global _state, _last_pulse
-        if not _can_act() or not settings.get("user.mouse_enable_hiss_scroll"):
-            _state = None
+        """Start or renew a hold without making the scroll cadence depend on audio."""
+        global _state, _last_pulse, _scroll_job
+        if not _scroll_allowed():
+            _stop_scroll()
             return
         mouse = sys.modules["user.community.plugin.mouse.mouse_scroll"]
         now = time.monotonic()
-        elapsed = now - _last_pulse
         target = mouse.ScrollingDirection[direction]
-        if _state is None or _state.scroller.direction != target or elapsed > 0.25:
-            if mouse.ctx.tags:
-                actions.user.mouse_scroll_stop()
-            _state = mouse.ScrollingState()
-            _state.scroller.set_direction(target)
-            _state.reset_scrolling_start_time()
-            elapsed = 0.016
+        fresh = now - _last_pulse < _SCROLL_TIMEOUT
         _last_pulse = now
-        # Community normally applies its configured speed once every 16 ms.
-        amount = round(_state.compute_scrolling_speed() * elapsed / 0.016)
-        if amount:
-            _state.scroller.scroll_in_direction(amount)
+        if _state is not None and _state.scroller.direction == target and fresh:
+            return
+        _stop_scroll()
+        if mouse.ctx.tags:
+            actions.user.mouse_scroll_stop()
+        _state = mouse.ScrollingState()
+        _state.scroller.set_direction(target)
+        _state.reset_scrolling_start_time()
+        _state.scroll_continuous_helper()
+        _scroll_job = cron.interval("16ms", _scroll_tick)
 
     def samwho_parrot_release(direction: str):
         """Reset acceleration when the current noise ends."""
-        global _state
         if _state and _state.scroller.direction.name == direction:
-            _state = None
+            _stop_scroll()
 
     def samwho_parrot_enable(on: bool):
         """Switch between Parrot sounds and the original built-in hiss."""
-        global _state
-        _state = None
+        _stop_scroll()
         enabled.tags = ["user.samwho_parrot"] if on and system is not None else []
 
 
@@ -155,7 +175,7 @@ class BuiltinHiss:
         pass
 
 
-model_path = Path(__file__).with_name("sam-pilot-v2.pkl")
+model_path = Path(__file__).with_name("sam-pilot-v3.pkl")
 system = None
 if model_path.is_file():
     system = SnapFilteredSystem(str(model_path), Sounds())

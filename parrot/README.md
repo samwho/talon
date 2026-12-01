@@ -1,6 +1,6 @@
 # Personal Parrot sounds
 
-`sam-pilot-v2.pkl` is the trained model. Talon loads it from beside
+`sam-pilot-v3.pkl` is the active model; v2 is kept for rollback. Talon loads it from beside
 `parrot_noises.py`; the checkout does not need a separate copy in
 `~/.talon/parrot`. On another Mac, install a Talon build with native Parrot
 support and the Talon Community fileset, then put this checkout under Talon's
@@ -8,7 +8,9 @@ support and the Talon Community fileset, then put this checkout under Talon's
 not required to run the model.
 
 In command mode, hold **shh** for up or **hiss** for down. A finger **snap**
-repeats the previous Talon command. Say **parrot sounds off** to return to
+repeats the previous Talon command. Mouth pops are a separate, unbound class:
+Parrot learns not to repeat on them, and Talon's native pop still handles zoom.
+Say **parrot sounds off** to return to
 built-in hiss or **parrot sounds on** to switch back. Snap and Parrot scrolling
 are disabled during sleep.
 
