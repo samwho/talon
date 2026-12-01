@@ -56,7 +56,7 @@ def layout(bounds, anchor, width, height, scale):
     return Rect(x,y,w,h),Rect(sx,sy,w/scale,h/scale)
 
 
-def gaze(bounds):
+def gaze(bounds, *, first_pop=False):
     # Native normalized gaze (not cursor coordinates). Never reuse a dropout,
     # mix frames across reconnects, or map an untested multi-screen layout.
     now=time.perf_counter(); plugin=native(); n=int(plugin.config.eye_avg)
@@ -68,12 +68,15 @@ def gaze(bounds):
         if not f or not 0 <= now-f.ts <= (0.14 if not pts else .40): break
         if not any(e is not None and e.validity==0 for e in (f.left,f.right)): break
         xy=f.gaze
-        if xy is None or not all(math.isfinite(v) and 0<=v<=1 for v in (xy.x,xy.y)): break
+        if xy is None or not all(math.isfinite(v) for v in (xy.x,xy.y)): break
+        if not first_pop and not (0<=xy.x<=1 and 0<=xy.y<=1): break
         if pts and f.tracker is not hist[-1].tracker: break
         pts.append((xy.x,xy.y))
     if not pts:return None
-    return (min(bounds.x+bounds.width-1,bounds.x+bounds.width*sum(p[0] for p in pts)/len(pts)),
-            min(bounds.y+bounds.height-1,bounds.y+bounds.height*sum(p[1] for p in pts)/len(pts)))
+    # For the first pop, clamp the resulting anchor, not the individual samples.
+    x,y=(sum(axis)/len(pts) for axis in zip(*pts))
+    return (bounds.x+min(bounds.width-1,max(0,bounds.width*x)),
+            bounds.y+min(bounds.height-1,max(0,bounds.height*y)))
 
 
 def smooth_aim(previous, aim, dt):
@@ -304,7 +307,7 @@ def step():
     if time.perf_counter()-last_click<.10:return
     ss=ui.screens()
     if len(ss)!=1:return
-    p=gaze(ss[0].rect)
+    p=gaze(ss[0].rect,first_pop=True)
     if p is not None:show(ss[0],p)
 
 
