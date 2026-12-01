@@ -2,7 +2,7 @@
 
 import sys
 
-from talon import Context, actions, settings
+from talon import Context, actions, scope, settings
 
 ctx = Context()
 ctx.matches = "os: mac"
@@ -26,7 +26,8 @@ class HissScrollActions:
                 state.stop_scrolling_job()
             return
 
-        if not settings.get("user.mouse_enable_hiss_scroll"):
+        # The built-in noise callback also runs when Parrot is inactive.
+        if "sleep" in scope.get("mode") or not settings.get("user.mouse_enable_hiss_scroll"):
             return
 
         if mouse_scroll.ctx.tags:

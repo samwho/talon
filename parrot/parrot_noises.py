@@ -1,0 +1,163 @@
+"""Use Sam's local Parrot model; leave built-in hiss as the fallback."""
+
+import sys
+import time
+from pathlib import Path
+
+from talon import Context, Module, actions, scope, settings
+from talon.experimental.parrot import ParrotDelegate, ParrotSystem
+from talon.scripting import rctx
+
+mod = Module()
+mod.tag("samwho_parrot", desc="Use the personal Parrot noise model")
+enabled = Context()
+# Keep the user's on/off preference, but never expose the Parrot tag in sleep,
+# even if another script has also enabled command mode.
+enabled.matches = "not mode: sleep"
+replace_hiss = Context()
+replace_hiss.matches = """
+os: mac
+mode: command
+tag: user.samwho_parrot
+"""
+
+
+# A snap must reach -23 dBFS peak in the same 30 ms window as the prediction.
+SNAP_MIN_PEAK = 10 ** (-23 / 20)
+
+
+class SnapFilteredSystem(ParrotSystem):
+    retired = False
+
+    def retire(self):
+        # Unloading the grammar doesn't close Parrot's native audio stream.
+        with self.lock:
+            self.retired = True
+            stream, self.stream = self.stream, None
+        if stream is not None:
+            stream.close()
+
+    def on_frame(self, ts, audio_frame):
+        if self.retired:
+            return
+        # ParrotFrame.power is RMS, not peak. Capture the actual waveform peak
+        # before the native classifier synchronously calls pattern_match.
+        self.delegate.snap_loud = "snap" in self.mapped and (
+            audio_frame.max() >= SNAP_MIN_PEAK or audio_frame.min() <= -SNAP_MIN_PEAK
+        )
+        return super().on_frame(ts, audio_frame)
+
+
+class Sounds(ParrotDelegate):
+    def __init__(self):
+        self.snap_loud = False
+        self.last_frame = self.last_snap = float("-inf")
+        self.pending = self.held = None
+        self.since = self.last_hold = 0.0
+
+    def set_class_names(self, classes):
+        if not {"shh", "hiss", "snap"}.issubset(classes):
+            raise ValueError(f"Missing expected Parrot sounds in {classes}")
+
+    def power_threshold(self, power):
+        # As in the pilot, score quiet frames too, so release isn't lost.
+        return system is not None and bool(system.mapped)
+
+    def pattern_match(self, frame):
+        now = frame.ts
+        if not 0 <= now - self.last_frame < 0.1:
+            self.pending = self.held = None
+            self.last_snap = float("-inf")
+        self.last_frame = now
+        winner = max(frame.classes, key=frame.classes.get)
+        prob = frame.classes[winner]
+        hold = winner if winner in ("shh", "hiss") and prob >= 0.90 else None
+        if hold != self.pending:
+            self.pending, self.since = hold, now
+        if hold and now - self.since >= 0.135:
+            self.held = hold
+        if hold and hold == self.held:
+            self.last_hold = now
+        elif now - self.last_hold >= 0.075:
+            self.held = None
+
+        active = {self.held} if self.held else set()
+        if winner == "snap" and prob >= 0.98 and self.snap_loud:
+            if not self.held and now - self.last_snap >= 0.2:
+                active.add("snap")
+            self.last_snap = now
+        return active
+
+
+# Scroll only on recognition pulses. No background job can keep scrolling
+# after a release, mic disconnect, sleep, or context switch.
+_state = None
+_last_pulse = 0.0
+
+
+def _can_act():
+    modes = scope.get("mode")
+    return (
+        actions.speech.enabled()
+        and "sleep" not in modes
+        and "command" in modes
+        and "user.samwho_parrot" in scope.get("tag")
+    )
+
+
+@mod.action_class
+class Actions:
+    def samwho_parrot_repeat():
+        """Repeat once only if Parrot is still enabled when the snap runs."""
+        if _can_act():
+            actions.core.repeat_command(1)
+
+    def samwho_parrot_scroll(direction: str):
+        """Advance held-noise scrolling by the time since the previous pulse."""
+        global _state, _last_pulse
+        if not _can_act() or not settings.get("user.mouse_enable_hiss_scroll"):
+            _state = None
+            return
+        mouse = sys.modules["user.community.plugin.mouse.mouse_scroll"]
+        now = time.monotonic()
+        elapsed = now - _last_pulse
+        target = mouse.ScrollingDirection[direction]
+        if _state is None or _state.scroller.direction != target or elapsed > 0.25:
+            if mouse.ctx.tags:
+                actions.user.mouse_scroll_stop()
+            _state = mouse.ScrollingState()
+            _state.scroller.set_direction(target)
+            _state.reset_scrolling_start_time()
+            elapsed = 0.016
+        _last_pulse = now
+        # Community normally applies its configured speed once every 16 ms.
+        amount = round(_state.compute_scrolling_speed() * elapsed / 0.016)
+        if amount:
+            _state.scroller.scroll_in_direction(amount)
+
+    def samwho_parrot_release(direction: str):
+        """Reset acceleration when the current noise ends."""
+        global _state
+        if _state and _state.scroller.direction.name == direction:
+            _state = None
+
+    def samwho_parrot_enable(on: bool):
+        """Switch between Parrot sounds and the original built-in hiss."""
+        global _state
+        _state = None
+        enabled.tags = ["user.samwho_parrot"] if on and system is not None else []
+
+
+@replace_hiss.action_class("user")
+class BuiltinHiss:
+    def noise_trigger_hiss(active: bool):
+        # Ignore both edges: the native hiss release must not cancel Parrot.
+        pass
+
+
+model_path = Path(__file__).with_name("sam-pilot-v2.pkl")
+system = None
+if model_path.is_file():
+    system = SnapFilteredSystem(str(model_path), Sounds())
+    rctx.register(free_eval="self.retire()", self=system)
+    enabled.tags = ["user.samwho_parrot"]
