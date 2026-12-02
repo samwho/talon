@@ -14,3 +14,4 @@ parrot(hiss:repeat): user.samwho_parrot_scroll("DOWN")
 parrot(hiss:stop): user.samwho_parrot_release("DOWN")
 
 parrot(snap): user.samwho_parrot_repeat()
+parrot(tut): user.samwho_parrot_eye_move()

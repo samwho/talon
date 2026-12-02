@@ -52,7 +52,7 @@ class SnapFilteredSystem(ParrotSystem):
 class Sounds(ParrotDelegate):
     def __init__(self):
         self.snap_loud = False
-        self.last_frame = self.last_snap = float("-inf")
+        self.last_frame = self.last_snap = self.last_tut = float("-inf")
         self.pending = self.held = None
         self.since = self.last_hold = 0.0
 
@@ -68,7 +68,7 @@ class Sounds(ParrotDelegate):
         now = frame.ts
         if not 0 <= now - self.last_frame < 0.1:
             self.pending = self.held = None
-            self.last_snap = float("-inf")
+            self.last_snap = self.last_tut = float("-inf")
         self.last_frame = now
         winner = max(frame.classes, key=frame.classes.get)
         prob = frame.classes[winner]
@@ -89,6 +89,10 @@ class Sounds(ParrotDelegate):
             if not self.held and now - self.last_snap >= 0.2:
                 active.add("snap")
             self.last_snap = now
+        if winner == "tut" and prob >= 0.999:
+            if not self.held and now - self.last_tut >= 0.2:
+                active.add("tut")
+            self.last_tut = now
         return active
 
 
@@ -134,6 +138,11 @@ class Actions:
         """Repeat once only if Parrot is still enabled when the snap runs."""
         if _can_act():
             actions.core.repeat_command(1)
+
+    def samwho_parrot_eye_move():
+        """Move to the gaze point and focus that window on a tut."""
+        if _can_act():
+            actions.user.samwho_move_and_focus_at_gaze()
 
     def samwho_parrot_scroll(direction: str):
         """Start or renew a hold without making the scroll cadence depend on audio."""

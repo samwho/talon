@@ -8,11 +8,13 @@ support and the Talon Community fileset, then put this checkout under Talon's
 not required to run the model.
 
 In command mode, hold **shh** for up or **hiss** for down. A finger **snap**
-repeats the previous Talon command. Mouth pops are a separate, unbound class:
+repeats the previous Talon command. A **tut** moves the cursor to your gaze point
+and focuses the window there without clicking. Spoken **eye move** remains
+move-only. A tut requires a 99.9% model score.
+Mouth pops are unbound in Parrot:
 Parrot learns not to repeat on them, and Talon's native pop still handles zoom.
 Say **parrot sounds off** to return to
-built-in hiss or **parrot sounds on** to switch back. Snap and Parrot scrolling
-are disabled during sleep.
+built-in hiss or **parrot sounds on** to switch back. All Parrot actions are disabled during sleep.
 
 ## Checking another microphone
 
