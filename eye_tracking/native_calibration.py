@@ -29,8 +29,9 @@ def builtins():
     return sys.modules['talon.plugins.eye_mouse'], sys.modules['talon.track.tobii']
 
 
-def zoom():
-    return sys.modules.get('user.samwho.anchored_zoom.anchored_zoom')
+def zoom_open():
+    plugin = sys.modules.get('talon.plugins.eye_zoom_mouse')
+    return plugin is not None and plugin.zoom_mouse.state == plugin.STATE_OVERLAY
 
 
 def pattern(point):
@@ -184,9 +185,9 @@ class Actions:
         global run
         if run is not None:return
         mouse,tobii=builtins(); tracker=mouse.tracker
-        displays=ui.screens(); lens=zoom()
+        displays=ui.screens()
         if (tracker is None or tracker.name!='Tobii 5' or len(displays)!=1 or mouse.calib.running
-                or actions.tracking.control_enabled() or getattr(lens,'view',None) is not None):
+                or actions.tracking.control_enabled() or zoom_open()):
             app.notify(title='Extra calibration unavailable',body='Use one display and a connected Tobii 5. Close the zoom lens or turn off continuous gaze control first.');return
         run=Run(mouse,tobii,tracker,displays[0])
         try:
