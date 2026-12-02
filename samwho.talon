@@ -57,3 +57,6 @@ key(alt-ctrl-cmd-shift-b):
 
 ^slack$:
   user.switcher_focus("Slack")
+
+^(rex|wrecks)$:
+  user.switcher_focus("Rex Beta")
