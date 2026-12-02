@@ -5,6 +5,8 @@ from threading import Event
 import ctypes
 import weakref
 import math
+from pathlib import Path
+import plistlib
 import sys
 import time
 
@@ -19,6 +21,7 @@ ctx.matches = 'os: mac'
 selected = enabled = False
 view = None
 refresh_job = None
+TRANSITION = .090
 last_click = 0.0
 Rect = skia.Rect
 # Quartz cursor hides are reference-counted. Release only our own hide so
@@ -50,10 +53,46 @@ def inverse(anchor, p, scale):
 
 def layout(bounds, anchor, width, height, scale):
     w,h = min(width*scale,bounds.width), min(height*scale,bounds.height)
-    x = min(max(bounds.x, round(anchor[0]-w/2)),bounds.x+bounds.width-w)
-    y = min(max(bounds.y, round(anchor[1]-h/2)),bounds.y+bounds.height-h)
+    x,y = anchor[0]-w/2,anchor[1]-h/2
     sx,sy = inverse(anchor,(x,y),scale)
-    return Rect(x,y,w,h),Rect(sx,sy,w/scale,h/scale)
+    # Clip only what we capture. The lens itself remains centered on the pop.
+    return Rect(x,y,w,h),Rect(sx,sy,w/scale,h/scale).intersect(bounds)
+
+
+def reduce_motion():
+    # Read once per opening, never on the draw/capture paths.
+    try:
+        with (Path.home()/'Library/Preferences/com.apple.universalaccess.plist').open('rb') as f:
+            return bool(plistlib.load(f).get('reduceMotion',False))
+    except (OSError,ValueError,plistlib.InvalidFileException):return False
+
+
+def entrance(elapsed):
+    # 80% -> 100% in TRANSITION seconds. Invert the x coordinate of Emil Kowalski's
+    # cubic-bezier(.23,1,.32,1) before evaluating y; time is not the curve parameter.
+    if elapsed>=TRANSITION:return 1.0
+    if elapsed<=0:return .8
+    lo,hi=0.,1.; t=elapsed/TRANSITION
+    for _ in range(12):
+        u=(lo+hi)/2
+        if 3*(1-u)**2*u*.23+3*(1-u)*u*u*.32+u**3 < t:lo=u
+        else:hi=u
+    return 1-.2*(1-(lo+hi)/2)**3
+
+
+def entrance_rect(dst,anchor,k):
+    if k==1:return dst
+    x,y=anchor
+    return Rect(x+(dst.x-x)*k,y+(dst.y-y)*k,dst.width*k,dst.height*k)
+
+
+def average_gaze(pts, *, first_pop=False):
+    if not first_pop:
+        return tuple(sum(axis)/len(pts) for axis in zip(*pts))
+    # Newest first: about 60%, 24%, 10%, then rapidly diminishing weight.
+    weights=[.4**i for i in range(len(pts))]
+    total=sum(weights)
+    return tuple(sum(v*w for v,w in zip(axis,weights))/total for axis in zip(*pts))
 
 
 def gaze(bounds, *, first_pop=False):
@@ -69,12 +108,12 @@ def gaze(bounds, *, first_pop=False):
         if not any(e is not None and e.validity==0 for e in (f.left,f.right)): break
         xy=f.gaze
         if xy is None or not all(math.isfinite(v) for v in (xy.x,xy.y)): break
-        if not first_pop and not (0<=xy.x<=1 and 0<=xy.y<=1): break
-        if pts and f.tracker is not hist[-1].tracker: break
+        if f.tracker is not hist[-1].tracker:break
+        if not first_pop and not (0<=xy.x<=1 and 0<=xy.y<=1):break
         pts.append((xy.x,xy.y))
     if not pts:return None
-    # For the first pop, clamp the resulting anchor, not the individual samples.
-    x,y=(sum(axis)/len(pts) for axis in zip(*pts))
+    x,y=average_gaze(pts,first_pop=first_pop)
+    # Clamp the resulting anchor, not the individual offscreen samples.
     return (bounds.x+min(bounds.width-1,max(0,bounds.width*x)),
             bounds.y+min(bounds.height-1,max(0,bounds.height*y)))
 
@@ -123,7 +162,9 @@ class Lens:
         self.dst,self.src=layout(self.bounds,anchor,settings.get('tracking.zoom_width'),settings.get('tracking.zoom_height'),self.scale)
         # Capture an integer enclosing rect at native resolution, then crop in
         # image pixels (not display points) to preserve the exact fixed point.
-        r=self.src; x,y=math.floor(r.x),math.floor(r.y)
+        r=self.src
+        self.image_dst=entrance_rect(r,anchor,self.scale)  # Don't stretch a clipped capture.
+        x,y=math.floor(r.x),math.floor(r.y)
         box=Rect(x,y,math.ceil(r.x+r.width)-x,math.ceil(r.y+r.height)-y)
         self.box=box; self.live=bool(settings.get('tracking.zoom_live'))
         self.stream=None; self.frame_count=1
@@ -131,6 +172,7 @@ class Lens:
         self.image_at=time.perf_counter()
         rx,ry=self.img.width/box.width,self.img.height/box.height
         self.crop=Rect((r.x-x)*rx,(r.y-y)*ry,r.width*rx,r.height*ry)
+        self.fade_only=reduce_motion(); self.first_draw=None; self.drawn_dst=self.image_dst
         self.point=anchor; self.opened=time.perf_counter()
         self.updated=self.opened; self.rendered=(None,0.0); self.last_hover=None
         self.last_hover_at=self.focus_changed_at=0.0
@@ -143,7 +185,6 @@ class Lens:
             # Own one hide for the whole lens, not one per valid gaze sample.
             if _cg.CGDisplayHideCursor(0)!=0:raise RuntimeError('Could not hide the zoom cursor')
             self.cursor_release=weakref.finalize(self,_cg.CGDisplayShowCursor,0)
-            self.overlay.freeze()
             if self.live:self.stream=LiveFrames(self.box,s.refresh_rate)
         except Exception:
             self.release_cursor(); self.overlay.close(); raise
@@ -162,28 +203,33 @@ class Lens:
         self.img=img; self.image_at=stamp; self.frame_count+=1
 
     def draw(self,c):
-        c.paint.style=c.paint.Style.FILL; c.paint.color='ffffffff'
-        c.draw_image_rect(self.img,self.crop,self.dst)
-        c.paint.style=c.paint.Style.STROKE; c.paint.stroke_width=2; c.paint.color='5bd9ffff'
-        c.draw_rect(self.dst.copy().inset(1))
-        if view is not self:return  # Ignore a draw queued before close/reload.
+        if view is not self:return
         now=time.perf_counter()
+        if self.first_draw is None:self.first_draw=now
+        k=entrance(now-self.first_draw)
+        size=1 if self.fade_only else k
+        dst=entrance_rect(self.image_dst,self.anchor,size)
+        alpha='ff' if k==1 else f'{round(255*k):02x}'
+        c.paint.style=c.paint.Style.FILL; c.paint.color='ffffff'+alpha
+        c.draw_image_rect(self.img,self.crop,dst,paint=c.paint)
+        c.paint.style=c.paint.Style.STROKE; c.paint.stroke_width=2; c.paint.color='5bd9ff'+alpha
+        c.draw_rect(entrance_rect(self.dst,self.anchor,size).copy().inset(1))
         p=self.point
-        aiming=inside(self.dst,p) and now-self.updated <= .14 and not ctrl.mouse_buttons_down()
+        aiming=inside(dst,p) and now-self.updated <= .14 and not ctrl.mouse_buttons_down()
         fresh=self.image_at >= self.focus_changed_at and (not self.live or now-self.image_at < .5)
-        target=self.hover(self.target(p) if aiming and fresh else None)
+        target=self.hover(self.target(p,dst) if aiming and fresh else None)
+        self.drawn_dst=dst; self.rendered=(target,now)
         if target is not None:
             # Keep the smoothed gaze position in lens space. Only the OS hover
             # target needs rounding; mapping it back would quantize the ring.
-            c.paint.stroke_width=4; c.paint.color='171717ff'; c.draw_circle(*p,8)
-            c.paint.stroke_width=2; c.paint.color='ffffffff'; c.draw_circle(*p,8)
-        self.rendered=(target,now)
+            c.paint.stroke_width=4; c.paint.color='171717'+alpha; c.draw_circle(*p,8)
+            c.paint.stroke_width=2; c.paint.color='ffffff'+alpha; c.draw_circle(*p,8)
 
     def displayed_target(self,aim):
         # Hover and click share the exact transform and freshness rules. The
         # overlay is click-through; move to the original pixel, not the ring.
         target,stamp=self.rendered; now=time.perf_counter()
-        if not inside(self.dst,aim) or not 0 <= now-stamp <= .14:return None
+        if not inside(self.drawn_dst,aim) or not 0 <= now-stamp <= .14:return None
         if self.live and now-self.image_at >= .5:return None
         return target
 
@@ -215,10 +261,11 @@ class Lens:
                 self.cursor_release=weakref.finalize(self,_cg.CGDisplayShowCursor,0)
         return p
 
-    def target(self,p):
-        if not inside(self.dst,p):return None
+    def target(self,p,dst=None):
+        if dst is None:dst=self.image_dst
+        if not inside(self.bounds,p) or not inside(dst,p):return None
         r=self.src
-        x=r.x+(p[0]-self.dst.x)/self.scale; y=r.y+(p[1]-self.dst.y)/self.scale
+        x=r.x+(p[0]-dst.x)*r.width/dst.width; y=r.y+(p[1]-dst.y)*r.height/dst.height
         return (max(math.ceil(r.x),min(round(x),math.ceil(r.x+r.width)-1)),
                 max(math.ceil(r.y),min(round(y),math.ceil(r.y+r.height)-1)))
 
@@ -231,7 +278,8 @@ def close_lens():
     if v is not None:
         v.release_cursor()
         if v.stream is not None:v.stream.close()
-        opened.tags=[];v.overlay.close()
+        opened.tags=[]
+        v.overlay.close()
 
 
 def allowed():
@@ -279,8 +327,13 @@ def refresh():
 
 def show(s,p):
     global view,refresh_job
-    view=Lens(s,p);opened.tags=['user.samwho_anchor_open']
-    refresh_job=cron.interval('16ms',refresh)
+    view=Lens(s,p)
+    opened.tags=['user.samwho_anchor_open']
+    try:
+        view.overlay.freeze()
+        refresh_job=cron.interval('16ms',refresh)
+    except Exception:
+        close_lens(); raise
 
 
 def finish(click):
