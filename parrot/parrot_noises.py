@@ -175,7 +175,7 @@ class BuiltinHiss:
         pass
 
 
-model_path = Path(__file__).with_name("sam-pilot-v3.pkl")
+model_path = Path(__file__).with_name("sam-clean-v5-final-varied-e14.pkl")
 system = None
 if model_path.is_file():
     system = SnapFilteredSystem(str(model_path), Sounds())

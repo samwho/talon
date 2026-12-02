@@ -1,6 +1,6 @@
 # Personal Parrot sounds
 
-`sam-pilot-v3.pkl` is the active model; v2 is kept for rollback. Talon loads it from beside
+`sam-clean-v5-final-varied-e14.pkl` is the active model; `sam-pilot-v3.pkl` is kept for rollback. Talon loads the model from beside
 `parrot_noises.py`; the checkout does not need a separate copy in
 `~/.talon/parrot`. On another Mac, install a Talon build with native Parrot
 support and the Talon Community fileset, then put this checkout under Talon's
