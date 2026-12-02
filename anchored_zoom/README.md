@@ -2,7 +2,7 @@
 
 A single-display macOS Talon lens. Anchored zoom is the default. **Use standard zoom** switches back to the built-in lens; **use anchored zoom** switches back to this one. Talon remembers the choice across restarts. With zoom mouse enabled, pop once to open the lens and again to click. The lens is centered on the first pop. At any edge or corner, the part beyond the screen is clipped rather than shifting the lens away from your gaze. The lens places the white ring over the magnified point the mouse is hovering. The second pop clicks that same point. The system arrow stays hidden until the lens closes, even during a blink or focus change. Press **Escape** or say **cancel lens** to dismiss without clicking.
 
-If focus follows the lens’s hover into another window, the lens stays open and waits for a fresh image before allowing a click. Switching focus elsewhere still cancels it.
+The first pop focuses the window under the center of the lens without clicking. If that window is already focused, the first pop only opens the lens. The lens waits for focus to change and for a fresh image before it can click. Moving your gaze within the lens does not refocus windows. If the focus request fails or you switch focus elsewhere, the lens cancels without clicking. AeroSpace’s focus-follows-mouse is not needed.
 
 ## Optional extra calibration
 

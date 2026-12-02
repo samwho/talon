@@ -22,6 +22,7 @@ selected = enabled = False
 view = None
 refresh_job = None
 TRANSITION = .090
+FOCUS_TIMEOUT = .5
 ENGINE_KEY = 'user.samwho.zoom_engine'
 last_click = 0.0
 Rect = skia.Rect
@@ -129,9 +130,17 @@ def smooth_aim(previous, aim, dt):
     return (previous[0]+weight*dx,previous[1]+weight*dy)
 
 
+def window_key(w):
+    return (w.app.pid,w.id) if w and w.app else None
+
+
 def focus():
-    w=ui.active_window(); app=ui.active_app()
-    return (app.pid,w.id) if app and w else None
+    return window_key(ui.active_window())
+
+
+def window_at(p):
+    try:return ui.window_at(*p)
+    except ui.UIErr:return None
 
 
 class LiveFrames:
@@ -157,8 +166,9 @@ class LiveFrames:
 
 
 class Lens:
-    def __init__(self,s,anchor):
-        self.bounds=s.rect.copy(); self.anchor=anchor; self.focus=focus(); self.display=s.name
+    def __init__(self,s,anchor,initial_focus,pending_focus):
+        self.bounds=s.rect.copy(); self.anchor=anchor; self.display=s.name
+        self.focus=initial_focus; self.pending_focus=pending_focus
         self.scale=max(1,settings.get('tracking.zoom_scale'))
         self.dst,self.src=layout(self.bounds,anchor,settings.get('tracking.zoom_width'),settings.get('tracking.zoom_height'),self.scale)
         # Capture an integer enclosing rect at native resolution, then crop in
@@ -176,8 +186,8 @@ class Lens:
         self.fade_only=reduce_motion(); self.first_draw=None; self.drawn_dst=self.image_dst
         self.point=anchor; self.opened=time.perf_counter()
         self.updated=self.opened; self.rendered=(None,0.0); self.last_hover=None
-        self.last_hover_at=self.focus_changed_at=0.0
-        self.cursor_release=None; self.hover_window=self.focus
+        self.focus_changed_at=0.0
+        self.cursor_release=None
         self.overlay=canvas.Canvas.from_screen(s)
         try:
             self.overlay.blocks_mouse=False
@@ -217,7 +227,8 @@ class Lens:
         c.draw_rect(entrance_rect(self.dst,self.anchor,size).copy().inset(1))
         p=self.point
         aiming=inside(dst,p) and now-self.updated <= .14 and not ctrl.mouse_buttons_down()
-        fresh=self.image_at >= self.focus_changed_at and (not self.live or now-self.image_at < .5)
+        fresh=(self.pending_focus is None and self.image_at >= self.focus_changed_at
+               and (not self.live or now-self.image_at < .5))
         target=self.hover(self.target(p,dst) if aiming and fresh else None)
         self.drawn_dst=dst; self.rendered=(target,now)
         if target is not None:
@@ -230,6 +241,7 @@ class Lens:
         # Hover and click share the exact transform and freshness rules. The
         # overlay is click-through; move to the original pixel, not the ring.
         target,stamp=self.rendered; now=time.perf_counter()
+        if self.pending_focus is not None or self.image_at < self.focus_changed_at:return None
         if not inside(self.drawn_dst,aim) or not 0 <= now-stamp <= .14:return None
         if self.live and now-self.image_at >= .5:return None
         return target
@@ -242,21 +254,17 @@ class Lens:
         if p is None:
             self.last_hover=None;return
         if p!=self.last_hover or tuple(ctrl.mouse_pos())!=p:
-            try:w=ui.window_at(*p)
-            except ui.UIErr:w=None
+            w=window_at(p)
             app=w.app if w else None
-            window=(app.pid,w.id) if app else None
-            # A global mouse-moved event wakes the macOS arrow, even with a
-            # Quartz hide held. Use one on window entry for focus-follows-mouse;
-            # within a window, warp silently and send hover only to its app.
-            if window and window==self.hover_window and _cg.CGWarpMouseCursorPosition(_CGPoint(*p))==0:
+            # Warp silently and send hover to the app, including on window entry.
+            # Focus is chosen once at opening, not by broadcasting mouse moves.
+            if app and _cg.CGWarpMouseCursorPosition(_CGPoint(*p))==0:
                 ctrl.mouse_move(*p,app=app)
             else:ctrl.mouse_move(*p)
-            self.hover_window=window
-            self.last_hover=p; self.last_hover_at=time.perf_counter()
+            self.last_hover=p
         if _cg.CGCursorIsVisible():
-            # WindowServer may have invalidated our hide after the global
-            # entry. Reset it only if the arrow is actually visible.
+            # WindowServer may have invalidated our hide. Reset it only if
+            # the arrow is actually visible.
             self.release_cursor()
             if _cg.CGDisplayHideCursor(0)==0:
                 self.cursor_release=weakref.finalize(self,_cg.CGDisplayShowCursor,0)
@@ -294,20 +302,14 @@ def same_context(v):
     if len(ss)!=1 or ss[0].name!=v.display or ss[0].rect!=v.bounds or now-v.opened>=12:
         return False
     current=focus()
-    if current is None or v.focus is None:return False
-    if current==v.focus:return True
-
-    # AeroSpace may focus the window that hover() just moved the cursor into.
-    # Hit-test only on a focus change, not on every gaze frame.
-    p=v.last_hover
-    if p is None or now-v.last_hover_at>.5 or tuple(ctrl.mouse_pos())!=p:return False
-    try:
-        w=ui.window_at(*p)
-        if not w or (w.app.pid,w.id)!=current:return False
-    except ui.UIErr:
-        return False
-    v.focus=current; v.focus_changed_at=now; v.rendered=(None,0.0)
-    return True
+    if v.pending_focus is None:return current is not None and current==v.focus
+    if current==v.pending_focus:
+        # Talon reports the activation asynchronously. Require a frame
+        # captured after it, even when using the non-live lens.
+        v.focus=current; v.pending_focus=None
+        v.focus_changed_at=now; v.rendered=(None,0.0)
+        return True
+    return now-v.opened < FOCUS_TIMEOUT and (current is None or current==v.focus)
 
 
 def refresh():
@@ -328,7 +330,19 @@ def refresh():
 
 def show(s,p):
     global view,refresh_job
-    view=Lens(s,p)
+    initial_focus=focus()
+    # Exclude the menu bar and Dock, where an off-workspace AeroSpace window
+    # can still have a sliver of its frame on screen.
+    w=window_at(p) if inside(s.visible_rect,p) else None
+    target=window_key(w)
+    pending_focus=None
+    if target is not None and target!=initial_focus:
+        try:
+            if not w.focus():return
+        except ui.UIErr:
+            return  # Never fall back to a click to activate the window.
+        pending_focus=target
+    view=Lens(s,p,initial_focus,pending_focus)
     opened.tags=['user.samwho_anchor_open']
     try:
         view.overlay.freeze()
@@ -357,7 +371,7 @@ def step():
     onboard=sys.modules.get('user.samwho.anchored_zoom.native_calibration')
     if not allowed() or getattr(onboard,'run',None) is not None:return
     if view is not None:
-        if time.perf_counter()-view.opened>.12:finish(True)
+        if view.pending_focus is None and time.perf_counter()-view.opened>.12:finish(True)
         return
     if time.perf_counter()-last_click<.10:return
     ss=ui.screens()
