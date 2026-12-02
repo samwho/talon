@@ -354,7 +354,8 @@ def finish(click):
 
 
 def step():
-    if not allowed():return
+    onboard=sys.modules.get('user.samwho.anchored_zoom.native_calibration')
+    if not allowed() or getattr(onboard,'run',None) is not None:return
     if view is not None:
         if time.perf_counter()-view.opened>.12:finish(True)
         return
