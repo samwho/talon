@@ -1,4 +1,4 @@
-"""Opt-in pop zoom with a gaze-fixed point. 'Use standard zoom' rolls back."""
+"""Gaze-fixed pop zoom. 'Use standard zoom' switches back to Talon's lens."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -10,7 +10,7 @@ import plistlib
 import sys
 import time
 
-from talon import Context, Module, actions, canvas, cron, ctrl, noise, screen, settings, skia, ui
+from talon import Context, Module, actions, app, canvas, cron, ctrl, noise, screen, settings, skia, storage, ui
 from talon.scripting import rctx
 
 mod = Module()
@@ -22,6 +22,7 @@ selected = enabled = False
 view = None
 refresh_job = None
 TRANSITION = .090
+ENGINE_KEY = 'user.samwho.zoom_engine'
 last_click = 0.0
 Rect = skia.Rect
 # Quartz cursor hides are reference-counted. Release only our own hide so
@@ -392,22 +393,34 @@ class Tracking:
         else:actions.next()
 
 
+def select_engine(use):
+    global selected,enabled
+    close_lens()
+    if use:
+        native().config.eye_avg=10
+        if not selected or native().zoom_mouse.enabled:
+            was_on=actions.tracking.control_zoom_enabled()
+            # Turn off the stock handler before taking ownership of the toggle.
+            selected=False
+            actions.tracking.control_zoom_toggle(False)
+            enabled=was_on;selected=True
+    elif selected:
+        was_on=enabled or native().zoom_mouse.enabled
+        selected=enabled=False
+        actions.tracking.control_zoom_toggle(was_on)
+
+
+def on_ready():
+    if app.platform=='mac':
+        select_engine(storage.get(ENGINE_KEY,'anchored')!='standard')
+
+
 @mod.action_class
 class Actions:
     def samwho_anchored_zoom(use: bool):
-        """Switch pop ownership for this trial; preserve existing sleep/track toggles."""
-        global selected,enabled
-        close_lens()
-        if use:
-            native().config.eye_avg=10
-            if not selected:
-                was_on=actions.tracking.control_zoom_enabled()
-                actions.tracking.control_zoom_toggle(False)
-                enabled=was_on;selected=True
-        elif selected:
-            was_on=enabled or native().zoom_mouse.enabled
-            selected=enabled=False
-            actions.tracking.control_zoom_toggle(was_on)
+        """Select the pop zoom engine and remember the choice across restarts."""
+        select_engine(use)
+        storage.set(ENGINE_KEY,'anchored' if use else 'standard')
 
     def samwho_anchored_cancel():
         """Dismiss the lens without moving or clicking."""
@@ -422,3 +435,4 @@ def release_lens_cursor():
 rctx.register(free_eval='release()', release=release_lens_cursor)
 noise.register('pop',pop)
 ui.register('screen_change',lambda *_:close_lens())
+app.register('ready',on_ready)
