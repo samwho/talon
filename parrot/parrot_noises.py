@@ -25,6 +25,11 @@ tag: user.samwho_parrot
 # A snap must reach -23 dBFS peak in the same 30 ms window as the prediction.
 SNAP_MIN_PEAK = 10 ** (-23 / 20)
 
+_SCROLL_START_SCORE = 0.90
+_SCROLL_SUSTAIN_SCORE = 0.75
+_SCROLL_START_TIME = 0.135
+_SCROLL_RELEASE_GRACE = 0.150
+
 
 class SnapFilteredSystem(ParrotSystem):
     retired = False
@@ -66,23 +71,28 @@ class Sounds(ParrotDelegate):
 
     def pattern_match(self, frame):
         now = frame.ts
-        if not 0 <= now - self.last_frame < 0.1:
-            self.pending = self.held = None
+        gap = now - self.last_frame
+        if not 0 <= gap < 0.1:
+            # Never count missing frames toward starting a new hold.
+            self.pending = None
             self.last_snap = self.last_tut = float("-inf")
+        if gap < 0 or now - self.last_hold >= _SCROLL_RELEASE_GRACE:
+            self.held = None
         self.last_frame = now
         winner = max(frame.classes, key=frame.classes.get)
         prob = frame.classes[winner]
-        # A softer shh can sustain an existing hold, but cannot start one.
-        threshold = 0.75 if winner == self.held == "shh" else 0.90
-        hold = winner if winner in ("shh", "hiss") and prob >= threshold else None
-        if hold != self.pending:
-            self.pending, self.since = hold, now
-        if hold and now - self.since >= 0.135:
-            self.held = hold
-        if hold and hold == self.held:
+
+        # Starting or changing direction needs sustained, strong evidence. An
+        # established hold can survive softer frames and short recognition dips.
+        candidate = (
+            winner if winner in ("shh", "hiss") and prob >= _SCROLL_START_SCORE else None
+        )
+        if candidate != self.pending:
+            self.pending, self.since = candidate, now
+        if candidate and now - self.since >= _SCROLL_START_TIME:
+            self.held = candidate
+        if self.held == winner and prob >= _SCROLL_SUSTAIN_SCORE:
             self.last_hold = now
-        elif now - self.last_hold >= 0.075:
-            self.held = None
 
         active = {self.held} if self.held else set()
         if winner == "snap" and prob >= 0.98 and self.snap_loud:
@@ -184,7 +194,7 @@ class BuiltinHiss:
         pass
 
 
-model_path = Path(__file__).with_name("sam-clean-v5-final-varied-e14.pkl")
+model_path = Path(__file__).with_name("sam-background-v6-varied-e21.pkl")
 system = None
 if model_path.is_file():
     system = SnapFilteredSystem(str(model_path), Sounds())

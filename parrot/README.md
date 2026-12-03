@@ -1,14 +1,17 @@
 # Personal Parrot sounds
 
-`sam-clean-v5-final-varied-e14.pkl` is the active model; `sam-pilot-v3.pkl` is kept for rollback. Talon loads the model from beside
-`parrot_noises.py`; the checkout does not need a separate copy in
+`sam-background-v6-varied-e21.pkl` is the active model. To roll back, set
+`model_path` in `parrot_noises.py` to `sam-clean-v5-final-varied-e14.pkl`.
+Talon loads the model from beside `parrot_noises.py`; the checkout does not need a separate copy in
 `~/.talon/parrot`. On another Mac, install a Talon build with native Parrot
 support and the Talon Community fileset, then put this checkout under Talon's
 `user/` directory. The trainer, its Python environment and the recordings are
 not required to run the model.
 
-In command mode, hold **shh** for up or **hiss** for down. A finger **snap**
-repeats the previous Talon command. A **tut** moves the cursor to your gaze point
+In command mode, hold **shh** for up or **hiss** for down. Once scrolling
+starts, softer recognition can sustain the same direction, and brief gaps
+under 150 ms do not reset acceleration. A finger **snap** repeats the previous
+Talon command. A **tut** moves the cursor to your gaze point
 and focuses the window there without clicking. Spoken **eye move** remains
 move-only. A tut requires a 99.9% model score.
 Mouth pops are unbound in Parrot:
