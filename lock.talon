@@ -1,3 +1,3 @@
 lock screen:
     user.samwho_sleep()
-    key(cmd-ctrl-l)
+    key(cmd-ctrl-alt-shift-l)
