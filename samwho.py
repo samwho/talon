@@ -1,8 +1,6 @@
 import subprocess
 
-from talon import Context, Module, actions, app, noise, ui
-
-from . import avette_client
+from talon import Context, Module, actions, app, cron, noise, ui
 
 mod = Module()
 
@@ -20,11 +18,33 @@ def _samwho_on_ready():
     actions.user.samwho_wake()
 
 
-mod.mode("samwho_whisper", desc="For dictation outside of Talon")
+mod.mode("samwho_whisper", desc="For external dictation until the next pop")
 mod.mode("samwho_screenshot", desc="For selecting a screenshot with eye tracking")
 mod.mode("samwho_drag", desc="For dragging with eye tracking")
 
 app.register("ready", _samwho_on_ready)
+
+
+ctx_whisper = Context()
+ctx_whisper.matches = """
+os: mac
+mode: user.samwho_whisper
+and not mode: sleep
+"""
+_restore_whisper_zoom = False
+
+
+@ctx_whisper.action_class("user")
+class WhisperPopActions:
+    def noise_trigger_pop():
+        try:
+            actions.key("alt-y")
+        finally:
+            actions.mode.disable("user.samwho_whisper")
+            actions.mode.enable("command")
+            if _restore_whisper_zoom:
+                # Let the native handler finish this pop before rearming zoom.
+                cron.after("50ms", actions.user.samwho_pop_zoom_on)
 
 
 @ctx_drag_command.action_class("user")
@@ -38,6 +58,15 @@ class DragCommandActions:
 
 @mod.action_class
 class Actions:
+    def samwho_start_whisper():
+        """Send Option-Y and reserve the next pop for ending dictation."""
+        global _restore_whisper_zoom
+        _restore_whisper_zoom = actions.tracking.control_zoom_enabled()
+        actions.key("alt-y")
+        actions.user.samwho_pop_zoom_off()
+        actions.mode.enable("user.samwho_whisper")
+        actions.mode.disable("command")
+
     def samwho_noop():
         """Do nothing."""
         actions.sleep(0)
@@ -210,15 +239,6 @@ class Actions:
         """Unmute microphone"""
         actions.sound.set_microphone("Scarlett Solo USB")
 
-    def samwho_start_dictation():
-        """Start dictation"""
-        actions.sleep(0.1)
-        actions.user.samwho_pop_zoom_off()
-        actions.mode.enable("user.samwho_whisper")
-        actions.mode.disable("command")
-        _samwho_dictation_key()
-        noise.register("pop", _samwho_stop_dictation)
-
     def samwho_talon_restart():
         """Restart Talon through macOS Launch Services."""
         # The delayed, detached launcher outlives this Talon process. Using the
@@ -262,22 +282,3 @@ def _samwho_drag_pop(_active):
         _dragging = True
     else:
         actions.user.samwho_drag_end()
-
-
-def _samwho_dictation_key():
-    """Tap Fn using the modifier events Avette listens for."""
-    avette_client.dictation_key(True)
-    try:
-        actions.sleep("80ms")
-    finally:
-        avette_client.dictation_key(False)
-
-
-def _samwho_stop_dictation(_active):
-    """Stop dictation"""
-    actions.sleep(0.1)
-    _samwho_dictation_key()
-    actions.mode.disable("user.samwho_whisper")
-    actions.mode.enable("command")
-    actions.user.samwho_pop_zoom_on()
-    noise.unregister("pop", _samwho_stop_dictation)

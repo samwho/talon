@@ -25,7 +25,7 @@ tag: user.samwho_parrot
 # A snap must reach -23 dBFS peak in the same 30 ms window as the prediction.
 SNAP_MIN_PEAK = 10 ** (-23 / 20)
 
-_SCROLL_START_SCORE = 0.90
+_SCROLL_START_SCORE = {"hiss": 0.85, "shh": 0.90}
 _SCROLL_SUSTAIN_SCORE = 0.75
 _SCROLL_START_TIME = 0.135
 _SCROLL_RELEASE_GRACE = 0.150
@@ -85,7 +85,7 @@ class Sounds(ParrotDelegate):
         # Starting or changing direction needs sustained, strong evidence. An
         # established hold can survive softer frames and short recognition dips.
         candidate = (
-            winner if winner in ("shh", "hiss") and prob >= _SCROLL_START_SCORE else None
+            winner if winner in _SCROLL_START_SCORE and prob >= _SCROLL_START_SCORE[winner] else None
         )
         if candidate != self.pending:
             self.pending, self.since = candidate, now
@@ -194,7 +194,7 @@ class BuiltinHiss:
         pass
 
 
-model_path = Path(__file__).with_name("sam-background-v6-varied-e21.pkl")
+model_path = Path(__file__).with_name("sam-mouth-v9-varied-e28.pkl")
 system = None
 if model_path.is_file():
     system = SnapFilteredSystem(str(model_path), Sounds())

@@ -34,20 +34,16 @@ track:
   user.click_text(timestamped_prose)
   user.click_text(timestamped_prose)
 
-key(alt-y):
-  user.samwho_start_dictation()
-
 key(alt-ctrl-cmd-shift-a):
   user.samwho_wake_toggle(true)
 
 key(alt-ctrl-cmd-shift-b):
   user.samwho_mouse_hiss_toggle()
 
+^whisper$: user.samwho_start_whisper()
+
 ^talon restart$:
   user.samwho_talon_restart()
-
-^whisper$:
-  user.samwho_start_dictation()
 
 ^(code|term)$:
   user.switcher_focus("Ghostty")
