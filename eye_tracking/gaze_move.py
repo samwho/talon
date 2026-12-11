@@ -28,19 +28,11 @@ def native_gaze_point():
             r.y + min(round(gaze.y * r.height), r.height - 1))
 
 
-def ocr_tracker():
-    ocr = sys.modules.get('user.talon-gaze-ocr.gaze_ocr_talon')
-    return getattr(ocr, 'tracker', None)
-
-
 @mod.action_class
 class Actions:
     def samwho_move_and_focus_at_gaze():
         """Move the pointer and focus its destination window without clicking."""
-        tracker = ocr_tracker()
-        if tracker is None or not tracker.is_connected:
-            return
-        point = tracker.get_gaze_point() or native_gaze_point()
+        point = native_gaze_point()
         if point is None:
             return  # No fresh gaze: don't focus the window under the old pointer.
         x, y = map(round, point)
@@ -51,12 +43,11 @@ class Actions:
 
 @ctx.action_class('user')
 class GazeMove:
-    def move_cursor_to_gaze_point(offset_right: int = 0, offset_down: int = 0):
-        tracker = ocr_tracker()
-        # Preserve OCR's own behavior if it has data or was explicitly disconnected.
-        if tracker is not None and tracker.is_connected and not tracker.has_gaze_point():
+    def move_cursor_to_gaze_point(gaze_point=None, offset_right: int = 0, offset_down: int = 0):
+        # Preserve word-timed gaze supplied by OCR; use live gaze for noise commands.
+        if gaze_point is None:
             point = native_gaze_point()
             if point is not None:
                 actions.mouse_move(point[0] + offset_right, point[1] + offset_down)
                 return
-        actions.next(offset_right, offset_down)
+        actions.next(gaze_point, offset_right, offset_down)
